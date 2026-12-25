@@ -528,11 +528,11 @@
   ],
   "epochs_run": 93,
   "best_val_mae": 0.14063435792922974,
-  "train_seconds": 125.36,
+  "train_seconds": 172.02,
   "seed": 7,
   "loss": "l1",
-  "trained_at": "2026-10-16T05:07:13+00:00",
-  "net_hash": "290bec9269514e3f",
+  "trained_at": "2026-12-25T14:21:31+00:00",
+  "net_hash": "f2401352b51c1884",
   "tls_hash": "41d5a4597d2b6384",
   "model_version": "gnn-v1-7baca883"
 }

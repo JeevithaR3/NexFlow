@@ -5,7 +5,14 @@ Errors always look like `{"error": {"code", "message", "hint", "details?"}}` (ne
 |---|---|
 | `GET /health` | SUMO status + setup help, network, model, memory stats, twin availability |
 | `GET /network` | roads (lat/lon polylines), junctions, signal limits, congestion thresholds; flagged synthetic |
-| `GET /traffic/current` · `GET /traffic/predictions` | twin state; `available:false` when nothing real exists yet |
+| `GET /traffic/current` · `GET /traffic/predictions` | synthetic SUMO digital-twin state |
+| `GET /traffic/bengaluru` | TomTom provider status and latest reading for each configured Bengaluru road point; key is never returned |
+| `GET /traffic/bengaluru/predictions` | 15-minute bounded speed-trend forecasts from recent TomTom readings for monitored segments |
+| `GET /traffic/bengaluru/history?sensor_id&limit` | locally stored historical TomTom readings (max `limit` 5000) |
+| `POST /traffic/bengaluru/poll` | manually poll the configured TomTom points immediately |
+| `GET /traffic/bengaluru/routes?origin_id&destination_id[&simulation_run_id]` | TomTom route candidates; optionally re-rank them with the completed Bengaluru SUMO run |
+| `POST /traffic/bengaluru/sumo/run` | run SUMO with fresh TomTom speed caps and synchronize observations into the Bengaluru Digital Twin; a network-specific GNN forecast is optional |
+| `GET /traffic/bengaluru/sumo/twin` | latest persisted Bengaluru Twin state summary, including source, run, current congestion distribution and optional forecast |
 | `POST /predictions/run` `{scenario, mode: sumo\|dataset_replay}` | forecast job. `dataset_replay` is a labelled recorded-data demo |
 | `POST /simulations/run` `{scenario, intervention?}` | baseline vs intervention SUMO runs + objective evaluation |
 | `GET /simulations/{id}` · `GET /runs` · `GET /runs/{id}` · `POST /runs/{id}/cancel` | run tracking |
@@ -19,3 +26,5 @@ Errors always look like `{"error": {"code", "message", "hint", "details?"}}` (ne
 Scenario: `{pattern: balanced\|ew_heavy\|ns_heavy, demand_scale 0.2-3, seed >= 0}`.
 Intervention: `{type: signal_timing, junction_id, green_s: {"0": 25, "2": 55}}` (phase index -> seconds, within 10-60 s) or `{type: reroute, reroute_share, reroute_period_s}`.
 `source` in results: `simulated`, `memory_verified`, `sumo_simulation`, `dataset_replay`, `no_change`.
+
+The optional TomTom collector reads `NEXFLOW_TOMTOM_API_KEY` from the backend environment, polls every `NEXFLOW_TRAFFIC_POLL_INTERVAL_S` seconds (default 300), and keeps 30 days of observations by default. `/traffic/bengaluru/predictions` reports a bounded linear trend over up to six recent speed/free-flow ratios, only when at least three readings span two polling intervals and the newest reading is no older than two polling intervals. `/traffic/bengaluru/sumo/run` applies fresh matched TomTom speeds as SUMO edge speed caps and persists resulting simulated observations in a separate Bengaluru Digital Twin, returned in summarized form by `/traffic/bengaluru/sumo/twin`. The simulated Twin state is not observed real-world flow or a citywide network. `/traffic/bengaluru/routes` uses TomTom's current-traffic Routing API for route candidates. When given a completed `simulation_run_id`, it re-ranks those options using current SUMO congestion on matched OSM roads, or the Bengaluru GNN forecast when available. Unmatched portions keep the provider ETA; the five local OSM areas do not form a complete trip network. Without a `simulation_run_id`, the separate TomTom history trend may adjust route ETAs when enough readings are available. Neither path is live traffic control.
