@@ -65,8 +65,37 @@ def test_add_search_accepts_close_compatible_match(net, mem):
     assert m[0].experience["experience_id"] == exp_id and m[0].accepted and m[0].similarity > 0.95
 
 
+def test_memory_queries_and_faiss_index_are_scoped_to_network(net, mem, tmp_path):
+    vector = np.full(feature_dim(net), 0.4, np.float32)
+    mem.add(record(net, vector))
+    other_net = type(net)(
+        net.path, net.edges, net.junctions, net.tls_programs, net.tls_green_phases, net.edge_links,
+        "different-network", net.tls_hash,
+    )
+    other = ExperienceMemory(mem.db, tmp_path / "other-faiss", other_net)
+
+    assert other.count() == 0
+    assert other.list() == []
+    assert other.stats()["indexed_vectors"] == 0
+    experience_id = mem.list()[0]["experience_id"]
+    assert other.get(experience_id) is None
+    assert other.search(vector, ctx(other_net), k=3, threshold=0.9, demand_tolerance=0.25) == []
+    other.mark_reuse(experience_id, verified=True)
+    assert mem.get(experience_id)["verified_count"] == 0
+
+
+def test_demand_pattern_is_checked_when_context_supplies_it(net, mem):
+    vector = np.full(feature_dim(net), 0.4, np.float32)
+    mem.add(record(net, vector, demand_pattern="ns_heavy"))
+    matches = mem.search(
+        vector, ctx(net, demand_pattern="ew_heavy"), k=3, threshold=0.9, demand_tolerance=0.25
+    )
+
+    assert matches and not matches[0].accepted
+    assert any("different demand pattern" in reason for reason in matches[0].reasons)
+
+
 @pytest.mark.parametrize("override,expected", [
-    ({"network_id": "other"}, "different road network"),
     ({"tls_hash": "other"}, "traffic-light configuration"),
     ({"junction_id": "C1"}, "different target junction"),
     ({"horizon_s": 300}, "prediction horizon"),

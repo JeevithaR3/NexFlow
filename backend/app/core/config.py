@@ -109,6 +109,10 @@ class Settings(BaseSettings):
         return self.data_dir / "memory"
 
     @property
+    def bengaluru_memory_dir(self) -> Path:
+        return self.data_dir / "bengaluru_sumo" / "memory"
+
+    @property
     def db_url(self) -> str:
         if self.database_url:
             return self.database_url
@@ -134,6 +138,7 @@ class Settings(BaseSettings):
         for p in (self.data_dir, self.models_dir, self.runs_dir, self.dataset_dir, self.memory_dir,
                   self.bengaluru_sumo_dir, self.bengaluru_dataset_dir):
             p.mkdir(parents=True, exist_ok=True)
+        self.bengaluru_memory_dir.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache

@@ -28,8 +28,13 @@ export default function MapPage() {
   const live = useAsync(() => api.bengaluruTraffic());
   const liveForecast = useAsync(() => api.bengaluruPredictions());
   const bengaluruTwin = useAsync(() => api.bengaluruSumoTwin());
-  const bengaluruRun = useRunner<BengaluruSumoResult>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const requestedSimulationRunId = searchParams.get("simulation_run_id");
+  const linkedSimulationRun = useAsync(
+    () => requestedSimulationRunId ? api.run(requestedSimulationRunId) : Promise.resolve(null),
+    [requestedSimulationRunId],
+  );
+  const bengaluruRun = useRunner<BengaluruSumoResult>();
   const source = searchParams.get("source") === "simulation" ? "simulation" : "bengaluru";
   const setSource = (next: "bengaluru" | "simulation") => {
     const params = new URLSearchParams(searchParams);
@@ -78,8 +83,10 @@ export default function MapPage() {
   const liveSensors = live.data?.sensors ?? [];
   const selectedSensor = liveSensors.find((sensor) => sensor.id === liveSensorId) ?? liveSensors[0];
   const selectedReading = selectedSensor?.latest;
-  const hasBengaluruSimulation = bengaluruRun.run?.status === "succeeded" && !!bengaluruRun.run.result?.digital_twin_updated;
-  const hasBengaluruGnn = bengaluruRun.run?.status === "succeeded" && !!bengaluruRun.run.result?.model_version;
+  const activeBengaluruRun = bengaluruRun.run?.status === "succeeded" ? bengaluruRun.run : linkedSimulationRun.data;
+  const activeBengaluruResult = activeBengaluruRun?.status === "succeeded" ? activeBengaluruRun.result : null;
+  const hasBengaluruSimulation = !!activeBengaluruResult?.digital_twin_updated;
+  const hasBengaluruGnn = !!activeBengaluruResult?.model_version;
   const livePredictions = liveForecast.data?.sensors ?? [];
   const forecastBySensor = useMemo(
     () => new Map(livePredictions.map((forecast) => [forecast.sensor_id, forecast])),
@@ -96,7 +103,7 @@ export default function MapPage() {
     setLiveRouteErr(null);
     setLiveRouteOptions(null);
     try {
-      const simulationRunId = hasBengaluruSimulation ? bengaluruRun.run?.id : undefined;
+      const simulationRunId = hasBengaluruSimulation ? activeBengaluruRun?.id : undefined;
       const options = await api.bengaluruRoutes(liveOrigin, liveDestination, simulationRunId);
       setLiveRouteOptions(options);
       setSelectedLiveRoute(options.routes.find((option) => option.recommended)?.rank ?? options.routes[0]?.rank ?? 1);
@@ -153,7 +160,7 @@ export default function MapPage() {
               </button>
             ))}
           </div>}
-          {source === "bengaluru" && bengaluruRun.run?.status === "succeeded" && <div role="group" aria-label="Bengaluru SUMO result layer" className="inline-flex overflow-hidden rounded-lg border border-slate-300">
+          {source === "bengaluru" && hasBengaluruSimulation && <div role="group" aria-label="Bengaluru SUMO result layer" className="inline-flex overflow-hidden rounded-lg border border-slate-300">
             {(["current", "predicted"] as const).map((v) => (
               <button key={v} onClick={() => setSumoView(v)} aria-pressed={sumoView === v}
                 disabled={v === "predicted" && !hasBengaluruGnn}
@@ -172,6 +179,7 @@ export default function MapPage() {
           </div>
           <ErrorBox error={live.error} />
           <ErrorBox error={liveForecast.error} />
+          <ErrorBox error={linkedSimulationRun.error} />
           {liveView === "predicted" && !liveForecast.data?.available && (
             <div role="note" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               Real-road forecasts are not ready yet. Each road needs at least three TomTom readings spanning two poll intervals; the collector runs every {live.data?.poll_interval_s ?? 300} seconds.
@@ -188,7 +196,7 @@ export default function MapPage() {
               {live.loading && !live.data ? <Loading label="Loading Bengaluru traffic…" /> : (
                 <MapContainer center={[12.95, 77.65]} zoom={11.5} scrollWheelZoom style={{ height: 560, width: "100%" }} className="overflow-hidden rounded-xl border border-slate-200">
                   {base && <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" />}
-                  {bengaluruRun.run?.status === "succeeded" && bengaluruRun.run.result?.edges.map((predictedEdge) => {
+                  {hasBengaluruSimulation && activeBengaluruResult?.edges.map((predictedEdge: any) => {
                     const ci = sumoView === "predicted" ? predictedEdge.pred_ci ?? predictedEdge.ci : predictedEdge.ci;
                     return (
                       <Polyline key={`bengaluru-sumo-${predictedEdge.id}`} positions={predictedEdge.shape}
@@ -246,7 +254,7 @@ export default function MapPage() {
                 <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-red-600" />&lt;50%</span>
                 <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-slate-400" />No reading</span>
                 {liveView === "predicted" && <span><span className="mr-1 inline-block h-1 w-5 border-t-2 border-dashed border-slate-700 align-middle" />TomTom-history trend forecast</span>}
-                {bengaluruRun.run?.status === "succeeded" && <span><span className="mr-1 inline-block h-1 w-5 border-t-2 border-slate-700 align-middle" />OSM road state: {sumoView === "predicted" ? "GNN forecast" : "Digital Twin (SUMO simulated)"}</span>}
+                {hasBengaluruSimulation && <span><span className="mr-1 inline-block h-1 w-5 border-t-2 border-slate-700 align-middle" />OSM road state: {sumoView === "predicted" ? "GNN forecast" : "Digital Twin (SUMO simulated)"}</span>}
                 {liveRouteOptions && <span><span className="mr-1 inline-block h-1 w-5 bg-violet-700 align-middle" />Selected live route · dashed blue alternatives</span>}
               </div>
             </div>
@@ -308,13 +316,13 @@ export default function MapPage() {
                     {bengaluruRun.busy ? "Running SUMO…" : "Run TomTom-calibrated simulation"}
                   </Button>
                   <ErrorBox error={bengaluruRun.error} />
-                  {bengaluruRun.run?.status === "succeeded" && bengaluruRun.run.result && (
+                  {hasBengaluruSimulation && activeBengaluruResult && (
                     <div className="space-y-2 text-xs text-slate-700">
-                      {bengaluruRun.run.result.model_version && bengaluruRun.run.result.horizon_s != null
-                        ? <p>GNN forecast: {bengaluruRun.run.result.horizon_s / 60} min ahead · model {bengaluruRun.run.result.model_version}</p>
-                        : <p>The Digital Twin is updated. {bengaluruRun.run.result.model_error ?? "The optional Bengaluru GNN forecast is unavailable."}</p>}
-                      <p>TomTom speeds applied to {bengaluruRun.run.result.tomtom_speed_constraints_applied.length} matched OSM road(s).</p>
-                      <p>{bengaluruRun.run.result.notice}</p>
+                      {activeBengaluruResult.model_version && activeBengaluruResult.horizon_s != null
+                        ? <p>GNN forecast: {activeBengaluruResult.horizon_s / 60} min ahead · model {activeBengaluruResult.model_version}</p>
+                        : <p>The Digital Twin is updated. {activeBengaluruResult.model_error ?? (activeBengaluruResult.source === "bengaluru_tomtom_sumo_scenario" ? "The selected scenario state is ready for route ranking." : "The optional Bengaluru GNN forecast is unavailable.")}</p>}
+                      <p>TomTom speeds applied to {activeBengaluruResult.tomtom_speed_constraints_applied.length} matched OSM road(s).</p>
+                      <p>{activeBengaluruResult.notice}</p>
                     </div>
                   )}
                   {!live.data?.configured && <p className="text-xs text-amber-700">Configure TomTom to provide live speed inputs.</p>}

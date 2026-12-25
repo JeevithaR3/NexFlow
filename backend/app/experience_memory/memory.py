@@ -63,12 +63,20 @@ class Match:
 
 
 class ExperienceMemory:
-    def __init__(self, db: Database, directory: Path, net: NetworkModel, limits: SignalLimits | None = None) -> None:
+    def __init__(
+        self,
+        db: Database,
+        directory: Path,
+        net: NetworkModel,
+        limits: SignalLimits | None = None,
+        feature_schema: str = FEATURE_SCHEMA_VERSION,
+    ) -> None:
         self.db = db
         self.net = net
         self.limits = limits or SignalLimits()
         self.dim = feature_dim(net)
-        self.store = FaissStore(directory, self.dim, FEATURE_SCHEMA_VERSION)
+        self.feature_schema = feature_schema
+        self.store = FaissStore(directory, self.dim, feature_schema)
         self._write_lock = threading.RLock()
         self.ensure_consistent()
 
@@ -77,7 +85,8 @@ class ExperienceMemory:
         with self.db.session() as s:
             rows = s.execute(
                 select(ExperienceRow.faiss_id, ExperienceRow.vector).where(
-                    ExperienceRow.feature_schema == FEATURE_SCHEMA_VERSION
+                    ExperienceRow.network_id == self.net.net_hash,
+                    ExperienceRow.feature_schema == self.feature_schema,
                 )
             ).all()
         return [(r[0], r[1]) for r in rows if len(r[1]) == self.dim]
@@ -129,39 +138,52 @@ class ExperienceMemory:
         with self._write_lock, self.db.session() as s:
             s.execute(
                 update(ExperienceRow)
-                .where(ExperienceRow.experience_id == experience_id)
+                .where(
+                    ExperienceRow.experience_id == experience_id,
+                    ExperienceRow.network_id == self.net.net_hash,
+                )
                 .values({ExperienceRow.reuse_count: ExperienceRow.reuse_count + 1, col: col + 1})
             )
 
     # ---- reads ------------------------------------------------------------------------
     def count(self) -> int:
         with self.db.session() as s:
-            return int(s.scalar(select(func.count()).select_from(ExperienceRow)) or 0)
+            return int(s.scalar(
+                select(func.count()).select_from(ExperienceRow).where(ExperienceRow.network_id == self.net.net_hash)
+            ) or 0)
 
     def list(self, limit: int = 50, offset: int = 0) -> list[dict]:
         with self.db.session() as s:
-            rows = s.scalars(select(ExperienceRow).order_by(ExperienceRow.faiss_id.desc()).limit(limit).offset(offset)).all()
+            rows = s.scalars(
+                select(ExperienceRow)
+                .where(ExperienceRow.network_id == self.net.net_hash)
+                .order_by(ExperienceRow.faiss_id.desc()).limit(limit).offset(offset)
+            ).all()
             return [row_to_dict(r) for r in rows]
 
     def get(self, experience_id: str, include_vector: bool = False) -> dict | None:
         with self.db.session() as s:
-            r = s.scalar(select(ExperienceRow).where(ExperienceRow.experience_id == experience_id))
+            r = s.scalar(select(ExperienceRow).where(
+                ExperienceRow.experience_id == experience_id,
+                ExperienceRow.network_id == self.net.net_hash,
+            ))
             return row_to_dict(r, include_vector) if r else None
 
     def stats(self) -> dict:
         with self.db.session() as s:
-            total = int(s.scalar(select(func.count()).select_from(ExperienceRow)) or 0)
-            improved = int(s.scalar(select(func.count()).select_from(ExperienceRow).where(ExperienceRow.improved)) or 0)
+            network_rows = select(ExperienceRow).where(ExperienceRow.network_id == self.net.net_hash)
+            total = int(s.scalar(select(func.count()).select_from(network_rows.subquery())) or 0)
+            improved = int(s.scalar(select(func.count()).select_from(network_rows.where(ExperienceRow.improved).subquery())) or 0)
             reuse, ok, bad = s.execute(
                 select(
                     func.coalesce(func.sum(ExperienceRow.reuse_count), 0),
                     func.coalesce(func.sum(ExperienceRow.verified_count), 0),
                     func.coalesce(func.sum(ExperienceRow.failed_verification_count), 0),
-                )
+                ).where(ExperienceRow.network_id == self.net.net_hash)
             ).one()
         return {
             "experiences": total, "improved": improved, "indexed_vectors": self.store.ntotal,
-            "feature_schema": FEATURE_SCHEMA_VERSION, "vector_dim": self.dim,
+            "feature_schema": self.feature_schema, "vector_dim": self.dim,
             "reuse_attempts": int(reuse), "verified_reuses": int(ok), "failed_verifications": int(bad),
             "index_in_sync": self.store.ntotal == len(self._indexable_rows()),
         }
@@ -180,7 +202,10 @@ class ExperienceMemory:
         with self.db.session() as s:
             rows = {
                 r.faiss_id: row_to_dict(r)
-                for r in s.scalars(select(ExperienceRow).where(ExperienceRow.faiss_id.in_([h[0] for h in hits])))
+                for r in s.scalars(select(ExperienceRow).where(
+                    ExperienceRow.faiss_id.in_([h[0] for h in hits]),
+                    ExperienceRow.network_id == self.net.net_hash,
+                ))
             }
         out: list[Match] = []
         for fid, d2 in hits:

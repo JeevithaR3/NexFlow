@@ -45,6 +45,13 @@ class BengaluruSumoRunIn(BaseModel):
     scenario: ScenarioIn = ScenarioIn()
 
 
+class BengaluruScenarioRunIn(BaseModel):
+    scenario: ScenarioIn = ScenarioIn()
+    junction_id: str = Field(..., min_length=1, max_length=80)
+    use_memory: bool = True
+    store_experience: bool = True
+
+
 class EvaluateIn(BaseModel):
     scenario: ScenarioIn = ScenarioIn()
     junction_id: str | None = Field(None, max_length=32)

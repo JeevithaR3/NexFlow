@@ -22,6 +22,7 @@ class QueryContext:
     decision_time_s: int
     demand_scale: float
     junction_id: str
+    demand_pattern: str | None = None
 
 
 def compatibility_problems(
@@ -47,6 +48,8 @@ def compatibility_problems(
         p.append("different decision time")
     if row["junction_id"] != ctx.junction_id:
         p.append(f"different target junction ({row['junction_id']} vs {ctx.junction_id})")
+    if ctx.demand_pattern is not None and row["demand_pattern"] != ctx.demand_pattern:
+        p.append(f"different demand pattern ({row['demand_pattern']} vs {ctx.demand_pattern})")
     if ctx.demand_scale > 0:
         rel = abs(row["demand_scale"] - ctx.demand_scale) / ctx.demand_scale
         if rel > demand_tolerance:
