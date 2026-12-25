@@ -167,13 +167,16 @@ def bengaluru_live_routes(
         )
     if run["result"].get("network_id") != s.bengaluru_net.net_hash:
         raise ConflictError("This SUMO/GNN run used a different OSM network; run a new simulation before ranking routes.")
+    run_edges = run["result"].get("edges", [])
+    horizon_s = run["result"].get("horizon_s")
+    has_forecast = horizon_s is not None and any(edge.get("pred_ci") is not None for edge in run_edges)
     routes = s.traffic.route_options(origin_id, destination_id)
     return rank_routes_with_sumo_forecast(
         routes,
         s.bengaluru_net,
-        run["result"]["edges"],
+        run_edges,
         simulation_run_id=simulation_run_id,
-        horizon_s=run["result"]["horizon_s"],
+        horizon_s=horizon_s if has_forecast else None,
     )
 
 
@@ -214,21 +217,39 @@ def bengaluru_sumo_network(s: AppState = Depends(state)):
     }
 
 
+@router.get("/traffic/bengaluru/sumo/twin")
+def bengaluru_sumo_twin(s: AppState = Depends(state)):
+    if s.bengaluru_twin is None:
+        return {
+            "available": False,
+            "reason": s.bengaluru_net_error.message if s.bengaluru_net_error else "The Bengaluru OSM SUMO network is not loaded.",
+        }
+    snapshot = s.bengaluru_twin.snapshot()
+    return {
+        "available": snapshot["available"],
+        "reason": snapshot.get("reason"),
+        "source": snapshot.get("source"),
+        "synthetic": snapshot.get("synthetic"),
+        "run_id": snapshot.get("run_id"),
+        "sim_time_s": snapshot.get("sim_time_s"),
+        "updated_at": snapshot.get("updated_at"),
+        "network": snapshot.get("network"),
+        "edge_count": len(snapshot.get("edges", [])),
+        "distribution": snapshot.get("distribution"),
+        "prediction": snapshot.get("prediction"),
+    }
+
+
 @router.post("/traffic/bengaluru/sumo/run", status_code=202)
 def run_bengaluru_sumo(body: BengaluruSumoRunIn, s: AppState = Depends(state)):
-    if s.bengaluru_net is None or s.bengaluru_runner is None:
+    if s.bengaluru_net is None or s.bengaluru_runner is None or s.bengaluru_twin is None:
         raise SumoConfigError(
             s.bengaluru_net_error.message if s.bengaluru_net_error else "The Bengaluru OSM SUMO network is not installed.",
             hint="Run `python scripts/setup_bengaluru_sumo.py` and restart the backend.",
         )
     fc = s.bengaluru_forecaster
-    if fc is None:
-        raise ModelNotTrainedError(
-            "The Bengaluru OSM GNN has not been trained.",
-            hint="Run scripts/generate_bengaluru_dataset.py, then scripts/train_bengaluru_gnn.py.",
-        )
     scenario = _sc(s, body.scenario)
-    if scenario.duration_s < (fc.window + fc.horizon) * fc.interval_s:
+    if fc and scenario.duration_s < (fc.window + fc.horizon) * fc.interval_s:
         raise DataValidationError("Scenario duration is too short for the Bengaluru GNN observation window.")
 
     def job(ctx):
@@ -237,43 +258,65 @@ def run_bengaluru_sumo(body: BengaluruSumoRunIn, s: AppState = Depends(state)):
         result = s.bengaluru_runner.run(
             scenario,
             collect_observations=True,
-            interval_s=fc.interval_s,
+            interval_s=fc.interval_s if fc else s.s.interval_s,
             edge_speed_limits=speed_limits,
             stop_event=ctx.stop_event,
             progress=lambda fraction: ctx.progress(fraction * 0.8, "SUMO using live TomTom speed constraints"),
         )
-        if result.observations.shape[0] < fc.window:
-            raise DataValidationError("SUMO returned too few observation intervals for the Bengaluru GNN.")
-        observed_window = result.observations[-fc.window:]
-        predicted_ci = fc.predict(observed_window)
-        current_ci = congestion_index(
-            observed_window[-1, :, F_SPEED],
-            np.array([edge.speed for edge in s.bengaluru_net.edges]),
+        if result.observations.shape[0] == 0:
+            raise DataValidationError("SUMO returned no observations for the Bengaluru Digital Twin.")
+        s.bengaluru_twin.sync_observations(
+            result.obs_times,
+            result.observations,
+            source="tomtom_conditioned_sumo",
+            scenario={**scenario.to_dict(), "tomtom_speed_constraints_applied": matches},
+            tls_states=result.tls_states,
+            tls_programs=result.tls_programs,
+            run_id=result.run_id,
         )
-        ctx.progress(0.9, "Preparing Bengaluru road forecast")
+        predicted_ci = None
+        model_error = s.bengaluru_forecaster_error.message if s.bengaluru_forecaster_error else None
+        if fc:
+            if result.observations.shape[0] < fc.window:
+                model_error = "SUMO returned too few observations for the Bengaluru GNN window."
+            else:
+                predicted_ci = fc.predict(result.observations[-fc.window:])
+                s.bengaluru_twin.set_prediction(
+                    predicted_ci,
+                    horizon_s=fc.horizon * fc.interval_s,
+                    model_version=fc.version,
+                    source="bengaluru_gnn",
+                )
+        ctx.progress(0.9, "Synchronizing Bengaluru Digital Twin")
+        snapshot = s.bengaluru_twin.snapshot()
         return {
-            "source": "bengaluru_osm_sumo_gnn",
+            "source": "bengaluru_osm_sumo",
             "network_id": s.bengaluru_net.net_hash,
             "map_is_openstreetmap": True,
             "traffic_is_simulated": True,
+            "digital_twin_updated": True,
+            "digital_twin_source": snapshot["source"],
             "tomtom_speed_constraints_applied": matches,
-            "model_version": fc.version,
-            "horizon_s": fc.horizon * fc.interval_s,
+            "model_version": fc.version if predicted_ci is not None else None,
+            "model_error": model_error,
+            "horizon_s": fc.horizon * fc.interval_s if predicted_ci is not None else None,
             "scenario": scenario.to_dict(),
             "simulation": result.summary(),
             "edges": [
-                {"id": edge.id, "ci": round(float(current_ci[index]), 4),
-                 "level": level_of(float(current_ci[index])),
-                 "pred_ci": round(float(predicted_ci[index]), 4),
-                 "pred_level": level_of(float(predicted_ci[index])),
-                 "shape": s.bengaluru_net.edge_latlon_shape(edge.id, 0, 0)}
-                for index, edge in enumerate(s.bengaluru_net.edges)
+                {"id": edge["id"], "ci": edge["ci"], "level": edge["level"],
+                 "pred_ci": edge["pred_ci"], "pred_level": edge["pred_level"],
+                 "shape": s.bengaluru_net.edge_latlon_shape(edge["id"], 0, 0)}
+                for edge in snapshot["edges"]
             ],
             "notice": (
                 "Current TomTom speeds were applied as speed caps to the nearest matching OSM road edges. "
-                "SUMO generated the vehicles and simulated traffic; the Bengaluru GNN was trained on SUMO "
-                "simulations for this OSM graph. Road data © OpenStreetMap contributors (ODbL). "
-                "This is not a replay of real vehicle counts or live signal control."
+                "SUMO generated the vehicles and synchronized its observed state to the Bengaluru Digital Twin. "
+                + (
+                    f"The Bengaluru GNN forecast {fc.horizon * fc.interval_s} seconds ahead."
+                    if predicted_ci is not None and fc else
+                    "The current state is available; train the optional Bengaluru GNN to add its forecast."
+                )
+                + " Road data © OpenStreetMap contributors (ODbL). This is not a replay of real vehicle counts or live signal control."
             ),
         }
 

@@ -66,9 +66,10 @@ def rank_routes_with_sumo_forecast(
     predicted_edges: list[dict],
     *,
     simulation_run_id: str,
-    horizon_s: int,
+    horizon_s: int | None,
 ) -> dict:
-    """Re-rank TomTom route candidates by applying GNN congestion changes on matched OSM roads."""
+    """Rank TomTom routes using GNN forecast changes, or current SUMO congestion if absent."""
+    has_forecast = horizon_s is not None and any(edge.get("pred_ci") is not None for edge in predicted_edges)
     prediction_by_id = {edge["id"]: edge for edge in predicted_edges}
     road_shapes = [
         (edge.id, [list(point) for point in edge.shape_latlon], prediction_by_id.get(edge.id))
@@ -109,17 +110,22 @@ def rank_routes_with_sumo_forecast(
                 if best_prediction is None or best_distance > ROUTE_MATCH_TOLERANCE_M:
                     continue
                 current_ci = float(best_prediction["ci"])
-                predicted_ci = float(best_prediction["pred_ci"])
-                if not 0 <= current_ci <= 1 or not 0 <= predicted_ci <= 1:
+                if not 0 <= current_ci <= 1:
                     continue
+                current_speed_ratio = max(0.1, 1.0 - current_ci)
+                if has_forecast and best_prediction.get("pred_ci") is not None:
+                    predicted_ci = float(best_prediction["pred_ci"])
+                    if not 0 <= predicted_ci <= 1:
+                        continue
+                    predicted_speed_ratio = max(0.1, 1.0 - predicted_ci)
+                    simulated_time_ratio = min(5.0, current_speed_ratio / predicted_speed_ratio)
+                else:
+                    simulated_time_ratio = min(5.0, 1.0 / current_speed_ratio)
                 covered_distance_m += sample_distance_m
                 matched_edges.add(best_id)
-                current_speed_ratio = max(0.1, 1.0 - current_ci)
-                predicted_speed_ratio = max(0.1, 1.0 - predicted_ci)
-                forecast_time_ratio = min(5.0, current_speed_ratio / predicted_speed_ratio)
                 adjustment_s += (
                     route["travel_time_s"] * sample_distance_m / total_distance_m
-                    * (forecast_time_ratio - 1.0)
+                    * (simulated_time_ratio - 1.0)
                 )
 
         coverage = covered_distance_m / total_distance_m if total_distance_m else 0.0
@@ -141,19 +147,26 @@ def rank_routes_with_sumo_forecast(
     if max_coverage == 0:
         notice = (
             "TomTom supplied the route options and current ETAs. No route segment matched the OSM roads "
-            "covered by this SUMO/GNN run, so recommendations fall back to TomTom current ETA."
+            "covered by this SUMO run, so recommendations fall back to TomTom current ETA."
         )
-    else:
+    elif has_forecast:
         notice = (
             "TomTom supplied route geometry and current-traffic ETAs. NexFlow re-ranked these options using "
             f"the SUMO/GNN forecast {horizon_s} seconds ahead on matching OSM roads; up to "
             f"{max_coverage:.1f}% of a route was covered. Unmatched portions retain TomTom's current ETA. "
             "This is a route-choice estimate, not live traffic control."
         )
+    else:
+        notice = (
+            "TomTom supplied route geometry and current-traffic ETAs. NexFlow re-ranked these options using "
+            f"current SUMO-simulated congestion on matching OSM roads; up to {max_coverage:.1f}% of a route "
+            "was covered. Unmatched portions retain TomTom's current ETA. This is a partial-coverage "
+            "route-choice estimate, not an end-to-end SUMO trip simulation or live traffic control."
+        )
     return {
         **route_response,
-        "forecast_source": "bengaluru_sumo_gnn",
+        "forecast_source": "bengaluru_sumo_gnn" if has_forecast else "bengaluru_sumo_current",
         "simulation_run_id": simulation_run_id,
-        "forecast_horizon_s": horizon_s,
+        "forecast_horizon_s": horizon_s if has_forecast else None,
         "notice": notice,
     }

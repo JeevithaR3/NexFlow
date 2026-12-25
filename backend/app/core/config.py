@@ -89,6 +89,10 @@ class Settings(BaseSettings):
         return self.bengaluru_sumo_dir / "gnn_metrics.json"
 
     @property
+    def bengaluru_twin_state_file(self) -> Path:
+        return self.bengaluru_sumo_dir / "twin_state.json"
+
+    @property
     def sumocfg_file(self) -> Path:
         return self.simulation_dir / "configs" / "simulation.sumocfg"
 

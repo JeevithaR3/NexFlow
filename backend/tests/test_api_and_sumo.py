@@ -1,4 +1,6 @@
 import time
+from types import SimpleNamespace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -6,7 +8,9 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.core.errors import SumoConfigError
+from app.digital_twin.network import EdgeInfo, NetworkModel
 from app.main import create_app
+from app.services.bengaluru_sumo import rank_routes_with_sumo_forecast
 from app.sumo.collector import EdgeStep, MeasurementCollector
 from app.sumo.config_check import validate_sumocfg
 from app.sumo.runner import SumoRunner
@@ -16,10 +20,11 @@ from app.sumo.scenario import ScenarioConfig, build_trips
 @pytest.fixture(scope="module")
 def client(tmp_path_factory):
     d = tmp_path_factory.mktemp("data")
-    s = get_settings().model_copy(update={"data_dir": d, "database_url": None})
+    s = get_settings().model_copy(update={"data_dir": d, "database_url": None, "tomtom_api_key": None})
     s.ensure_dirs()
     import shutil
     shutil.copy(get_settings().dataset_dir / 'traffic_dataset.npz', s.dataset_dir / 'traffic_dataset.npz')
+    shutil.copy(get_settings().bengaluru_network_file, s.bengaluru_network_file)
     with TestClient(create_app(s)) as c:
         yield c
 
@@ -62,6 +67,130 @@ def test_replay_prediction_is_labelled_and_populates_twin(client):
     assert run["status"] == "succeeded" and "SYNTHETIC" in run["result"]["label"]
     p = client.get("/api/v1/traffic/predictions").json()
     assert p["available"] and p["source"] == "dataset_replay" and len(p["edges"]) == 48
+
+
+@pytest.mark.sumo
+def test_sumo_prediction_updates_digital_twin(client):
+    response = client.post("/api/v1/predictions/run", json={"mode": "sumo"})
+    assert response.status_code == 202
+
+    run = wait(client, response.json()["run_id"])
+
+    assert run["status"] == "succeeded"
+    current = client.get("/api/v1/traffic/current").json()
+    prediction = client.get("/api/v1/traffic/predictions").json()
+    assert current["available"] and current["source"] == "sumo_simulation"
+    assert prediction["available"] and prediction["source"] == "sumo_simulation"
+    assert len(current["edges"]) == len(prediction["edges"]) == 48
+
+
+def test_tomtom_conditioned_bengaluru_sumo_updates_its_digital_twin(client, monkeypatch):
+    from app.api.v1 import routes
+    from app.sumo.collector import F_SPEED
+
+    state = client.app.state.nexflow
+    monkeypatch.setattr(state, "bengaluru_forecaster", None)
+    observations = np.zeros((5, state.bengaluru_net.n_edges, 5), dtype=np.float32)
+    observations[:, :, F_SPEED] = np.array([edge.speed for edge in state.bengaluru_net.edges])
+    observations[:, 0, F_SPEED] = 5.0
+    run_result = SimpleNamespace(
+        observations=observations,
+        obs_times=[90.0, 180.0, 270.0, 360.0, 450.0],
+        tls_states={},
+        tls_programs={},
+        run_id="bengaluru-test-run",
+        summary=lambda: {"run_id": "bengaluru-test-run"},
+    )
+    run_calls = []
+
+    def fake_run(_scenario, **kwargs):
+        run_calls.append(kwargs)
+        return run_result
+
+    monkeypatch.setattr(state.bengaluru_runner, "run", fake_run)
+    congested_edge_id = state.bengaluru_net.edges[0].id
+    monkeypatch.setattr(
+        routes,
+        "match_live_speeds",
+        lambda _network, _snapshot: (
+            {congested_edge_id: 5.0},
+            [{"sensor_id": "mg-road", "edge_id": congested_edge_id, "applied_speed_kph": 18.0}],
+        ),
+    )
+
+    response = client.post("/api/v1/traffic/bengaluru/sumo/run", json={})
+    assert response.status_code == 202
+    run = wait(client, response.json()["run_id"])
+
+    assert run["status"] == "succeeded"
+    assert run_calls[0]["edge_speed_limits"] == {congested_edge_id: 5.0}
+    assert run["result"]["digital_twin_updated"] is True
+    assert run["result"]["model_version"] is None
+    twin = client.get("/api/v1/traffic/bengaluru/sumo/twin").json()
+    assert twin["available"] is True
+    assert twin["source"] == "tomtom_conditioned_sumo"
+    assert twin["run_id"] == "bengaluru-test-run"
+    assert twin["edge_count"] == state.bengaluru_net.n_edges
+    first_edge, second_edge = state.bengaluru_net.edges[:2]
+    route_response = {
+        "provider": "TomTom Routing API",
+        "source": "live_traffic_routing",
+        "traffic_aware": True,
+        "forecast_source": None,
+        "origin": {"id": "mg-road", "road_name": "MG Road", "latitude": 12.9757, "longitude": 77.6055},
+        "destination": {"id": "silk-board", "road_name": "Silk Board", "latitude": 12.9177, "longitude": 77.6233},
+        "requested_at": "2026-12-25T00:00:00+00:00",
+        "routes": [
+            {"rank": 1, "label": "Fastest", "distance_m": 6000, "travel_time_s": 600,
+             "traffic_delay_s": None, "geometry": state.bengaluru_net.edge_latlon_shape(first_edge.id, 0, 0),
+             "predicted_travel_time_s": None, "forecast_adjustment_s": None,
+             "forecast_sensor_ids": [], "forecast_sensor_count": 0, "recommendation_rank": None,
+             "recommended": False},
+            {"rank": 2, "label": "Alternative", "distance_m": 6500, "travel_time_s": 650,
+             "traffic_delay_s": None, "geometry": state.bengaluru_net.edge_latlon_shape(second_edge.id, 0, 0),
+             "predicted_travel_time_s": None, "forecast_adjustment_s": None,
+             "forecast_sensor_ids": [], "forecast_sensor_count": 0, "recommendation_rank": None,
+             "recommended": False},
+        ],
+    }
+    monkeypatch.setattr(state.traffic, "route_options", lambda *_args: route_response)
+    ranked = client.get(
+        "/api/v1/traffic/bengaluru/routes",
+        params={"origin_id": "mg-road", "destination_id": "silk-board", "simulation_run_id": response.json()["run_id"]},
+    )
+    assert ranked.status_code == 200
+    assert ranked.json()["forecast_source"] == "bengaluru_sumo_current"
+    assert ranked.json()["routes"][0]["label"] == "Alternative"
+    assert ranked.json()["routes"][0]["recommended"] is True
+
+
+def test_routes_can_be_ranked_from_current_sumo_state_without_gnn():
+    network = NetworkModel(
+        Path("bengaluru.net.xml"),
+        [
+            EdgeInfo("congested", "a", "b", 100, 13.89, 1, ((0, 0), (1, 0)),
+                     ((12.9757, 77.6055), (12.9757, 77.6065))),
+            EdgeInfo("clear", "c", "d", 100, 13.89, 1, ((0, 0), (1, 0)),
+                     ((12.978, 77.6055), (12.978, 77.6065))),
+        ],
+        [], {}, {}, [], "net-hash", "tls",
+    )
+    response = rank_routes_with_sumo_forecast(
+        {"routes": [
+            {"rank": 1, "travel_time_s": 600, "geometry": [[12.9757, 77.6055], [12.9757, 77.6065]]},
+            {"rank": 2, "travel_time_s": 650, "geometry": [[12.978, 77.6055], [12.978, 77.6065]]},
+        ]},
+        network,
+        [{"id": "congested", "ci": 0.8, "pred_ci": None}, {"id": "clear", "ci": 0.1, "pred_ci": None}],
+        simulation_run_id="run-12345678",
+        horizon_s=None,
+    )
+
+    assert response["forecast_source"] == "bengaluru_sumo_current"
+    assert response["routes"][0]["recommended"] is True
+    assert response["routes"][0]["simulation_forecast_edge_ids"] == ["clear"]
+    assert response["routes"][1]["simulation_forecast_adjustment_s"] > 0
+    assert "current SUMO-simulated congestion" in response["notice"]
 
 
 def test_simulation_rejects_illegal_green_time(client):

@@ -40,6 +40,7 @@ class AppState:
         self.runner: SumoRunner | None = None
         self.bengaluru_net: NetworkModel | None = None
         self.bengaluru_net_error: NexFlowError | None = None
+        self.bengaluru_twin: DigitalTwin | None = None
         self.bengaluru_runner: SumoRunner | None = None
         self.bengaluru_forecaster: ForecastService | None = None
         self.bengaluru_forecaster_error: NexFlowError | None = None
@@ -57,6 +58,10 @@ class AppState:
         try:
             if self.s.bengaluru_network_file.exists():
                 self.bengaluru_net = load_network(self.s.bengaluru_network_file)
+                self.bengaluru_twin = DigitalTwin(
+                    self.bengaluru_net, self.s.window, self.s.bengaluru_twin_state_file
+                )
+                self.bengaluru_twin.load()
                 self.bengaluru_runner = SumoRunner(
                     self.bengaluru_net, self.s, self.limits, sumocfg_file=self.s.bengaluru_sumocfg_file
                 )

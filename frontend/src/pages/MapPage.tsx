@@ -27,6 +27,7 @@ export default function MapPage() {
   const cur = useAsync(() => api.trafficCurrent());
   const live = useAsync(() => api.bengaluruTraffic());
   const liveForecast = useAsync(() => api.bengaluruPredictions());
+  const bengaluruTwin = useAsync(() => api.bengaluruSumoTwin());
   const bengaluruRun = useRunner<BengaluruSumoResult>();
   const [searchParams, setSearchParams] = useSearchParams();
   const source = searchParams.get("source") === "simulation" ? "simulation" : "bengaluru";
@@ -77,6 +78,8 @@ export default function MapPage() {
   const liveSensors = live.data?.sensors ?? [];
   const selectedSensor = liveSensors.find((sensor) => sensor.id === liveSensorId) ?? liveSensors[0];
   const selectedReading = selectedSensor?.latest;
+  const hasBengaluruSimulation = bengaluruRun.run?.status === "succeeded" && !!bengaluruRun.run.result?.digital_twin_updated;
+  const hasBengaluruGnn = bengaluruRun.run?.status === "succeeded" && !!bengaluruRun.run.result?.model_version;
   const livePredictions = liveForecast.data?.sensors ?? [];
   const forecastBySensor = useMemo(
     () => new Map(livePredictions.map((forecast) => [forecast.sensor_id, forecast])),
@@ -93,7 +96,7 @@ export default function MapPage() {
     setLiveRouteErr(null);
     setLiveRouteOptions(null);
     try {
-      const simulationRunId = bengaluruRun.run?.status === "succeeded" ? bengaluruRun.run.id : undefined;
+      const simulationRunId = hasBengaluruSimulation ? bengaluruRun.run?.id : undefined;
       const options = await api.bengaluruRoutes(liveOrigin, liveDestination, simulationRunId);
       setLiveRouteOptions(options);
       setSelectedLiveRoute(options.routes.find((option) => option.recommended)?.rank ?? options.routes[0]?.rank ?? 1);
@@ -103,9 +106,15 @@ export default function MapPage() {
       setLiveRouteBusy(false);
     }
   };
-  const runBengaluruSumo = () => {
+  const runBengaluruSumo = async () => {
     const scenario: ScenarioIn = { pattern: "balanced", demand_scale: 1.0, seed: Math.floor(Date.now() / 1000) % 1_000_000 };
-    void bengaluruRun.start(() => api.runBengaluruSumo(scenario));
+    setLiveRouteOptions(null);
+    setLiveRouteErr(null);
+    const run = await bengaluruRun.start(() => api.runBengaluruSumo(scenario));
+    if (run?.status === "succeeded") {
+      setSumoView(run.result?.model_version ? "predicted" : "current");
+      bengaluruTwin.reload();
+    }
   };
   const routes = route ? [
     { id: "default", shape: route.default_shape, color: "#1e293b", dash: "2 8" },
@@ -147,8 +156,9 @@ export default function MapPage() {
           {source === "bengaluru" && bengaluruRun.run?.status === "succeeded" && <div role="group" aria-label="Bengaluru SUMO result layer" className="inline-flex overflow-hidden rounded-lg border border-slate-300">
             {(["current", "predicted"] as const).map((v) => (
               <button key={v} onClick={() => setSumoView(v)} aria-pressed={sumoView === v}
+                disabled={v === "predicted" && !hasBengaluruGnn}
                 className={`px-3 py-1.5 text-sm ${sumoView === v ? "bg-slate-700 text-white" : "bg-white text-slate-700"}`}>
-                {v === "current" ? "SUMO current" : "GNN forecast"}
+                {v === "current" ? "Twin current" : "GNN forecast"}
               </button>
             ))}
           </div>}
@@ -158,7 +168,7 @@ export default function MapPage() {
       {source === "bengaluru" ? (
         <>
           <div role="note" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
-            The TomTom trend uses recent readings to estimate speeds on monitored roads. After running Bengaluru SUMO/GNN, click “Rank routes with GNN forecast” to rank TomTom route options by predicted congestion on matching OSM roads; uncovered route portions keep TomTom's ETA.
+            Fresh TomTom speeds constrain the matching OSM roads in SUMO, and SUMO observations synchronize to the Bengaluru Digital Twin. After the simulation, TomTom supplies route candidates and NexFlow ranks them using SUMO congestion on matched roads; if the optional GNN is available, its forecast is used instead.
           </div>
           <ErrorBox error={live.error} />
           <ErrorBox error={liveForecast.error} />
@@ -179,11 +189,11 @@ export default function MapPage() {
                 <MapContainer center={[12.95, 77.65]} zoom={11.5} scrollWheelZoom style={{ height: 560, width: "100%" }} className="overflow-hidden rounded-xl border border-slate-200">
                   {base && <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" />}
                   {bengaluruRun.run?.status === "succeeded" && bengaluruRun.run.result?.edges.map((predictedEdge) => {
-                    const ci = sumoView === "predicted" ? predictedEdge.pred_ci : predictedEdge.ci;
+                    const ci = sumoView === "predicted" ? predictedEdge.pred_ci ?? predictedEdge.ci : predictedEdge.ci;
                     return (
                       <Polyline key={`bengaluru-sumo-${predictedEdge.id}`} positions={predictedEdge.shape}
                         pathOptions={{ color: congestionColor(ci), weight: 3, opacity: 0.75 }}>
-                        <Tooltip sticky>{predictedEdge.id} · {sumoView === "predicted" ? "SUMO/GNN forecast" : "SUMO current"}
+                        <Tooltip sticky>{predictedEdge.id} · {sumoView === "predicted" ? "SUMO/GNN forecast" : "Bengaluru Digital Twin"}
                           · congestion {ci.toFixed(2)}</Tooltip>
                       </Polyline>
                     );
@@ -236,11 +246,28 @@ export default function MapPage() {
                 <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-red-600" />&lt;50%</span>
                 <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-slate-400" />No reading</span>
                 {liveView === "predicted" && <span><span className="mr-1 inline-block h-1 w-5 border-t-2 border-dashed border-slate-700 align-middle" />TomTom-history trend forecast</span>}
-                {bengaluruRun.run?.status === "succeeded" && <span><span className="mr-1 inline-block h-1 w-5 border-t-2 border-slate-700 align-middle" />OSM road state: {sumoView === "predicted" ? "GNN forecast" : "SUMO simulated current"}</span>}
+                {bengaluruRun.run?.status === "succeeded" && <span><span className="mr-1 inline-block h-1 w-5 border-t-2 border-slate-700 align-middle" />OSM road state: {sumoView === "predicted" ? "GNN forecast" : "Digital Twin (SUMO simulated)"}</span>}
                 {liveRouteOptions && <span><span className="mr-1 inline-block h-1 w-5 bg-violet-700 align-middle" />Selected live route · dashed blue alternatives</span>}
               </div>
             </div>
             <div className="space-y-4">
+              <Card title="Bengaluru Digital Twin">
+                {bengaluruTwin.data?.available ? (
+                  <div className="space-y-2 text-xs text-slate-700">
+                    <p>Synced from TomTom-conditioned SUMO · {bengaluruTwin.data.edge_count} OSM road segments</p>
+                    <p>Simulation time {bengaluruTwin.data.sim_time_s}s · run {bengaluruTwin.data.run_id}</p>
+                    <p>{bengaluruTwin.data.prediction
+                      ? `GNN forecast ${bengaluruTwin.data.prediction.horizon_s}s ahead · ${bengaluruTwin.data.prediction.model_version}`
+                      : "Current simulated state is synchronized; no Bengaluru GNN forecast is loaded."}</p>
+                    {bengaluruTwin.data.updated_at && <p className="text-slate-500">Updated {new Date(bengaluruTwin.data.updated_at).toLocaleString()}</p>}
+                  </div>
+                ) : (
+                  <Empty title="No Bengaluru Twin state yet">
+                    Run the TomTom-calibrated SUMO simulation to synchronize its observed road state here.
+                  </Empty>
+                )}
+                <ErrorBox error={bengaluruTwin.error} />
+              </Card>
               <Card title="Live road details">
                 {selectedSensor ? (
                   <div className="space-y-3">
@@ -272,10 +299,10 @@ export default function MapPage() {
                 <Link className="mt-2 inline-block text-sm font-medium text-teal-800 underline" to="/bengaluru">Open Bengaluru traffic history</Link>
                 <p className="mt-2 text-xs text-slate-500">Last collection: {live.data?.last_poll_at ? new Date(live.data.last_poll_at).toLocaleString() : "none yet"} · {live.data?.observation_count ?? 0} stored readings</p>
               </Card>
-              <Card title="Simulate with TomTom data (SUMO + GNN)">
+              <Card title="Simulate with TomTom data (SUMO + Digital Twin)">
                 <div className="space-y-3">
                   <p className="text-xs text-slate-600">
-                    Runs SUMO on OpenStreetMap roads around the five monitored areas. Current TomTom speeds cap the matched SUMO road edges; the Bengaluru-specific GNN forecasts the resulting simulated traffic. Road data © OpenStreetMap contributors (ODbL).
+                    Fresh TomTom speeds cap matching SUMO roads. SUMO-generated observations synchronize to the separate Bengaluru Digital Twin; a network-specific GNN forecast is optional. Road data © OpenStreetMap contributors (ODbL).
                   </p>
                   <Button onClick={runBengaluruSumo} disabled={bengaluruRun.busy || !live.data?.configured}>
                     {bengaluruRun.busy ? "Running SUMO…" : "Run TomTom-calibrated simulation"}
@@ -283,7 +310,9 @@ export default function MapPage() {
                   <ErrorBox error={bengaluruRun.error} />
                   {bengaluruRun.run?.status === "succeeded" && bengaluruRun.run.result && (
                     <div className="space-y-2 text-xs text-slate-700">
-                      <p>GNN forecast: {bengaluruRun.run.result.horizon_s / 60} min ahead · model {bengaluruRun.run.result.model_version}</p>
+                      {bengaluruRun.run.result.model_version && bengaluruRun.run.result.horizon_s != null
+                        ? <p>GNN forecast: {bengaluruRun.run.result.horizon_s / 60} min ahead · model {bengaluruRun.run.result.model_version}</p>
+                        : <p>The Digital Twin is updated. {bengaluruRun.run.result.model_error ?? "The optional Bengaluru GNN forecast is unavailable."}</p>}
                       <p>TomTom speeds applied to {bengaluruRun.run.result.tomtom_speed_constraints_applied.length} matched OSM road(s).</p>
                       <p>{bengaluruRun.run.result.notice}</p>
                     </div>
@@ -294,9 +323,11 @@ export default function MapPage() {
               <Card title="Find a live traffic-aware route">
                 <div className="space-y-3">
                   <p className="text-xs text-slate-600">
-                    TomTom supplies route options and current ETAs. {bengaluruRun.run?.status === "succeeded"
+                    TomTom supplies route options and current ETAs. {hasBengaluruGnn
                       ? "NexFlow ranks them using the SUMO/GNN forecast on matching OSM roads."
-                      : "Run the Bengaluru SUMO/GNN simulation first to rank options using its forecast; otherwise the TomTom-history trend is used when available."}
+                      : hasBengaluruSimulation
+                        ? "NexFlow ranks them using current SUMO congestion on matching OSM roads; uncovered portions retain TomTom's ETA."
+                        : "Run the TomTom-calibrated SUMO simulation first to rank route candidates using simulated congestion."}
                     {" "}Start with MG Road → Silk Board.
                   </p>
                   <label className="block text-xs text-slate-600">Origin
@@ -318,7 +349,9 @@ export default function MapPage() {
                     </select>
                   </label>
                   <Button onClick={findLiveRoutes} disabled={liveRouteBusy || !live.data?.configured || liveSensors.length < 2 || liveOrigin === liveDestination}>
-                    {liveRouteBusy ? "Finding routes…" : bengaluruRun.run?.status === "succeeded" ? "Rank routes with GNN forecast" : "Find live routes"}
+                    {liveRouteBusy ? "Finding routes…" : hasBengaluruGnn
+                      ? "Show best route from GNN forecast"
+                      : hasBengaluruSimulation ? "Show best route from SUMO" : "Find live routes"}
                   </Button>
                   {liveOrigin === liveDestination && <p className="text-xs text-amber-700">Choose different origin and destination roads.</p>}
                   <ErrorBox error={liveRouteErr} />
@@ -332,13 +365,13 @@ export default function MapPage() {
                           <span className="font-medium">{option.recommended ? `Recommended · ${option.label}` : option.label}</span>
                           <span className="block text-xs text-slate-600">
                             {(option.distance_m / 1000).toFixed(1)} km · {option.predicted_travel_time_s != null
-                              ? `${(option.predicted_travel_time_s / 60).toFixed(0)} min predicted`
+                              ? `${(option.predicted_travel_time_s / 60).toFixed(0)} min ${liveRouteOptions.forecast_source === "bengaluru_sumo_current" ? "SUMO-adjusted" : "predicted"}`
                               : `${(option.travel_time_s / 60).toFixed(0)} min current`}
                             {option.traffic_delay_s != null ? ` · ${Math.round(option.traffic_delay_s / 60)} min traffic delay` : ""}
                           </span>
                           {option.predicted_travel_time_s != null && <span className="block text-xs text-slate-500">
-                          TomTom current ETA: {(option.travel_time_s / 60).toFixed(0)} min · {liveRouteOptions.forecast_source === "bengaluru_sumo_gnn"
-                            ? `${option.simulation_forecast_coverage_pct ?? 0}% of route matched to ${option.simulation_forecast_edge_count ?? 0} predicted OSM road(s)`
+                          TomTom current ETA: {(option.travel_time_s / 60).toFixed(0)} min · {liveRouteOptions.forecast_source === "bengaluru_sumo_gnn" || liveRouteOptions.forecast_source === "bengaluru_sumo_current"
+                            ? `${option.simulation_forecast_coverage_pct ?? 0}% of route matched to ${option.simulation_forecast_edge_count ?? 0} SUMO road(s)`
                             : `${option.forecast_sensor_count} TomTom trend segment(s) matched`}
                           </span>}
                         </button>

@@ -102,10 +102,12 @@ export interface LiveTrafficPredictions {
 }
 
 export interface BengaluruSumoResult {
-  source: "bengaluru_osm_sumo_gnn";
+  source: "bengaluru_osm_sumo";
   network_id: string;
   map_is_openstreetmap: boolean;
   traffic_is_simulated: boolean;
+  digital_twin_updated: boolean;
+  digital_twin_source: string;
   tomtom_speed_constraints_applied: {
     sensor_id: string;
     road_name: string;
@@ -115,19 +117,37 @@ export interface BengaluruSumoResult {
     applied_speed_kph: number;
     observed_at: string;
   }[];
-  model_version: string;
-  horizon_s: number;
+  model_version: string | null;
+  model_error: string | null;
+  horizon_s: number | null;
   scenario: ScenarioIn;
   simulation: Record<string, unknown>;
   edges: {
     id: string;
     ci: number;
     level: Level;
-    pred_ci: number;
-    pred_level: Level;
+    pred_ci: number | null;
+    pred_level: Level | null;
     shape: [number, number][];
   }[];
   notice: string;
+}
+
+export interface BengaluruTwinStatus {
+  available: boolean;
+  reason: string | null;
+  source: string | null;
+  synthetic: boolean | null;
+  run_id: string | null;
+  sim_time_s: number | null;
+  updated_at: string | null;
+  network: { net_hash: string; tls_hash: string } | null;
+  edge_count: number;
+  distribution: {
+    current: Record<Level, number>;
+    predicted: Record<Level, number> | null;
+  } | null;
+  prediction: { horizon_s: number; model_version: string; source: string } | null;
 }
 
 export interface LiveRouteOption {
@@ -153,7 +173,7 @@ export interface LiveTrafficRoutes {
   provider: string;
   source: "live_traffic_routing";
   traffic_aware: boolean;
-  forecast_source: "tomtom_history_trend" | "bengaluru_sumo_gnn" | null;
+  forecast_source: "tomtom_history_trend" | "bengaluru_sumo_gnn" | "bengaluru_sumo_current" | null;
   simulation_run_id?: string;
   forecast_horizon_s?: number;
   origin: { id: string; road_name: string; latitude: number; longitude: number };
@@ -173,6 +193,7 @@ export const api = {
   trafficPredictions: () => get("/api/v1/traffic/predictions"),
   bengaluruTraffic: () => get<LiveTrafficStatus>("/api/v1/traffic/bengaluru"),
   bengaluruPredictions: () => get<LiveTrafficPredictions>("/api/v1/traffic/bengaluru/predictions"),
+  bengaluruSumoTwin: () => get<BengaluruTwinStatus>("/api/v1/traffic/bengaluru/sumo/twin"),
   runBengaluruSumo: (scenario: ScenarioIn) =>
     post<{ run_id: string }>("/api/v1/traffic/bengaluru/sumo/run", { scenario }),
   bengaluruTrafficHistory: (limit = 1000) => get<{ readings: LiveTrafficReading[] }>("/api/v1/traffic/bengaluru/history", { limit }),

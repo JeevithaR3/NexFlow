@@ -20,6 +20,18 @@ describe("Traffic map data sources", () => {
     });
     vi.spyOn(api, "trafficPredictions").mockResolvedValue({ available: false });
     vi.spyOn(api, "trafficCurrent").mockResolvedValue({ available: false });
+    vi.spyOn(api, "bengaluruSumoTwin")
+      .mockResolvedValueOnce({
+        available: false, reason: "No Twin state yet", source: null, synthetic: null, run_id: null,
+        sim_time_s: null, updated_at: null, network: null, edge_count: 0, distribution: null, prediction: null,
+      })
+      .mockResolvedValue({
+        available: true, reason: null, source: "tomtom_conditioned_sumo", synthetic: true,
+        run_id: "sumo-run-1", sim_time_s: 1260, updated_at: "2026-11-13T06:00:00+00:00",
+        network: { net_hash: "bengaluru", tls_hash: "tls" }, edge_count: 974,
+        distribution: { current: { low: 974, moderate: 0, high: 0, unknown: 0 }, predicted: null },
+        prediction: null,
+      });
     vi.spyOn(api, "bengaluruPredictions").mockResolvedValue({
       available: true,
       source: "tomtom_history_trend",
@@ -109,7 +121,7 @@ describe("Traffic map data sources", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/TomTom trend uses recent readings/)).toBeTruthy();
+    expect(await screen.findByText(/Fresh TomTom speeds constrain the matching OSM roads/)).toBeTruthy();
     expect(screen.getByText("18.0 km/h")).toBeTruthy();
     expect(screen.getByRole("button", { name: "TomTom trend" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText(/22.0 km\/h · moderate/)).toBeTruthy();
@@ -130,13 +142,59 @@ describe("Traffic map data sources", () => {
       status: "succeeded",
       progress: 1,
       message: "done",
-      result: null,
+      result: {
+        source: "bengaluru_osm_sumo",
+        network_id: "bengaluru",
+        map_is_openstreetmap: true,
+        traffic_is_simulated: true,
+        digital_twin_updated: true,
+        digital_twin_source: "tomtom_conditioned_sumo",
+        tomtom_speed_constraints_applied: [],
+        model_version: null,
+        model_error: "Bengaluru GNN not trained",
+        horizon_s: null,
+        scenario: { pattern: "balanced", demand_scale: 1, seed: 1 },
+        simulation: {},
+        edges: [],
+        notice: "Digital Twin synchronized.",
+      },
       error: null,
     });
     fireEvent.click(screen.getByRole("button", { name: "Run TomTom-calibrated simulation" }));
-    fireEvent.click(await screen.findByRole("button", { name: "GNN forecast" }));
-    fireEvent.click(screen.getByRole("button", { name: "Rank routes with GNN forecast" }));
-    expect(await screen.findByText("Recommended · Fastest with current traffic")).toBeTruthy();
+    expect(await screen.findByText(/Synced from TomTom-conditioned SUMO/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "GNN forecast" }).hasAttribute("disabled")).toBe(true);
+    liveRoutes.mockResolvedValue({
+      provider: "TomTom Routing API",
+      source: "live_traffic_routing",
+      traffic_aware: true,
+      forecast_source: "bengaluru_sumo_current",
+      simulation_run_id: "run-12345678",
+      origin: { id: "mg-road", road_name: "Mahatma Gandhi Road", latitude: 12.9757, longitude: 77.6055 },
+      destination: { id: "silk-board", road_name: "Silk Board Junction", latitude: 12.9177, longitude: 77.6233 },
+      requested_at: "2026-11-13T06:00:00+00:00",
+      routes: [{
+        rank: 1,
+        label: "Alternative 1",
+        distance_m: 7200,
+        travel_time_s: 1100,
+        traffic_delay_s: 240,
+        geometry: [[12.9757, 77.6055], [12.9177, 77.6233]],
+        predicted_travel_time_s: 1080,
+        forecast_adjustment_s: -20,
+        forecast_sensor_ids: [],
+        forecast_sensor_count: 0,
+        recommendation_rank: 1,
+        recommended: true,
+        simulation_forecast_edge_ids: ["osm-edge"],
+        simulation_forecast_edge_count: 1,
+        simulation_forecast_coverage_pct: 50,
+        simulation_forecast_adjustment_s: -20,
+      }],
+      notice: "NexFlow ranked TomTom options using SUMO current state.",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Show best route from SUMO" }));
+    expect(await screen.findByText("Recommended · Alternative 1")).toBeTruthy();
+    expect(screen.getByText(/18 min SUMO-adjusted/)).toBeTruthy();
     expect(liveRoutes).toHaveBeenLastCalledWith("mg-road", "silk-board", "run-12345678");
     fireEvent.click(screen.getByRole("button", { name: "SUMO simulation" }));
     expect(await screen.findByText(/Road colours, forecasts and routes below use SUMO data/)).toBeTruthy();

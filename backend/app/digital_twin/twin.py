@@ -5,6 +5,7 @@ It is *not* SUMO and not a coloured map.  It holds the validated topology (from
 configurations, the GNN forecast, and the selected intervention with its status.  The state
 is synchronised from an actual SUMO run (or from a recorded dataset replay, labelled as such)
 and every synchronisation validates road / junction / traffic-light IDs against the network.
+TomTom-conditioned Bengaluru runs use a separate Twin for their OSM network.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from app.digital_twin.congestion import congestion_index, distribution, level_of
 from app.digital_twin.network import NetworkModel
 from app.sumo.collector import FEATURES, F_COUNT, F_FLOW, F_HALT, F_OCC, F_SPEED
 
-SOURCES = ("sumo_simulation", "dataset_replay")
+SOURCES = ("sumo_simulation", "dataset_replay", "tomtom_conditioned_sumo")
 
 
 def _now() -> str:
