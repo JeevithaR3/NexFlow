@@ -25,8 +25,11 @@ from app.interventions.objective import OBJECTIVE_VERSION, evaluate_candidate
 from app.interventions.routing import propose_route
 from app.ml.dataset import load_dataset
 from app.models.db import BenchmarkRow
-from app.schemas.api import BenchmarkRunIn, BengaluruSumoRunIn, EvaluateIn, PredictionRunIn, SimulationRunIn
+from app.schemas.api import (
+    BenchmarkRunIn, BengaluruScenarioRunIn, BengaluruSumoRunIn, EvaluateIn, PredictionRunIn, SimulationRunIn,
+)
 from app.services.container import AppState
+from app.services.bengaluru_scenario import MODEL_VERSION as BENGALURU_MEMORY_MODEL_VERSION, run_bengaluru_scenario
 from app.services.bengaluru_sumo import match_live_speeds, rank_routes_with_sumo_forecast
 from app.sumo.collector import F_HALT, F_SPEED
 from app.sumo.environment import check_sumo, require_sumo
@@ -158,7 +161,7 @@ def bengaluru_live_routes(
     run = s.jobs.get(simulation_run_id)
     if run is None:
         raise NotFoundError(f"SUMO/GNN run '{simulation_run_id}' was not found.")
-    if run["kind"] != "bengaluru_sumo" or run["status"] != "succeeded" or not run["result"]:
+    if run["kind"] not in ("bengaluru_sumo", "bengaluru_sumo_scenario") or run["status"] != "succeeded" or not run["result"]:
         raise ConflictError("Choose a completed Bengaluru SUMO/GNN run to rank routes.")
     if s.bengaluru_net is None:
         raise SumoConfigError(
@@ -237,6 +240,61 @@ def bengaluru_sumo_twin(s: AppState = Depends(state)):
         "edge_count": len(snapshot.get("edges", [])),
         "distribution": snapshot.get("distribution"),
         "prediction": snapshot.get("prediction"),
+    }
+
+
+@router.get("/traffic/bengaluru/sumo/memory")
+def bengaluru_sumo_memory(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                          s: AppState = Depends(state)):
+    if s.bengaluru_memory is None:
+        raise SumoConfigError("The Bengaluru OSM Experience Memory is not available.")
+    return {
+        "stats": s.bengaluru_memory.stats(),
+        "experiences": s.bengaluru_memory.list(limit, offset),
+        "config": {
+            "similarity_threshold": s.s.memory_similarity_threshold,
+            "demand_tolerance": s.s.memory_demand_tolerance,
+            "top_k": s.s.memory_top_k,
+            "feature_schema": s.bengaluru_memory.feature_schema,
+        },
+    }
+
+
+@router.get("/traffic/bengaluru/sumo/memory/search")
+def bengaluru_sumo_memory_search(k: int = Query(5, ge=1, le=20),
+                                 threshold: float | None = Query(None, ge=0, le=1),
+                                 s: AppState = Depends(state)):
+    net, twin, memory = s.bengaluru_net, s.bengaluru_twin, s.bengaluru_memory
+    if net is None or twin is None or memory is None:
+        raise SumoConfigError("The Bengaluru OSM Digital Twin and Experience Memory are not available.")
+    snapshot = twin.snapshot()
+    if not snapshot.get("available") or twin.current is None:
+        raise ConflictError("No current Bengaluru Digital Twin state.", hint="Run a Bengaluru TomTom-calibrated simulation first.")
+    scenario = twin.scenario or {}
+    current_ci = twin.current_ci()
+    vector = build_state_vector(net, current_ci, current_ci, twin.current[:, F_HALT])
+    ctx = QueryContext(
+        network_id=net.net_hash,
+        tls_hash=net.tls_hash,
+        feature_schema=memory.feature_schema,
+        objective_version=OBJECTIVE_VERSION,
+        model_version=BENGALURU_MEMORY_MODEL_VERSION,
+        horizon_s=0,
+        interval_s=s.s.interval_s,
+        step_length_s=float(scenario.get("step_length_s", 1.0)),
+        sim_duration_s=int(scenario.get("duration_s", s.s.scenario_duration_s)),
+        decision_time_s=s.s.decision_time_s,
+        demand_scale=float(scenario.get("demand_scale", 1.0)),
+        junction_id=str(scenario.get("junction_id", "")),
+        demand_pattern=scenario.get("pattern"),
+    )
+    threshold_value = s.s.memory_similarity_threshold if threshold is None else threshold
+    matches = memory.search(vector, ctx, k=k, threshold=threshold_value,
+                            demand_tolerance=s.s.memory_demand_tolerance)
+    return {
+        "query": {"source": "bengaluru_digital_twin", "junction_id": ctx.junction_id, "threshold": threshold_value, "k": k},
+        "matches": [match.to_dict() for match in matches],
+        "note": "Bengaluru current-state similarities are filtered by network, signal plan, demand and objective compatibility. Accepted plans must be re-verified in SUMO before recommendation.",
     }
 
 
@@ -321,6 +379,46 @@ def run_bengaluru_sumo(body: BengaluruSumoRunIn, s: AppState = Depends(state)):
         }
 
     return _accepted(s.jobs.submit("bengaluru_sumo", {"scenario": scenario.to_dict()}, job))
+
+
+@router.post("/traffic/bengaluru/sumo/scenario", status_code=202)
+def run_bengaluru_scenario_api(body: BengaluruScenarioRunIn, s: AppState = Depends(state)):
+    net, runner, twin, memory = s.bengaluru_net, s.bengaluru_runner, s.bengaluru_twin, s.bengaluru_memory
+    if net is None or runner is None or twin is None or memory is None:
+        raise SumoConfigError(
+            s.bengaluru_net_error.message if s.bengaluru_net_error else "The Bengaluru OSM SUMO workflow is not installed.",
+            hint="Run `python scripts/setup_bengaluru_sumo.py` and restart the backend.",
+        )
+    if body.junction_id not in net.tls_ids:
+        raise NotFoundError(f"'{body.junction_id}' is not a signalised junction of the Bengaluru OSM network")
+    require_sumo()
+    scenario = _sc(s, body.scenario)
+    if s.s.decision_time_s >= scenario.duration_s:
+        raise DataValidationError("Scenario duration must extend beyond the configured SUMO decision time.")
+
+    def job(ctx):
+        speed_limits, matches = match_live_speeds(net, s.traffic.snapshot())
+        return run_bengaluru_scenario(
+            net,
+            runner,
+            twin,
+            memory,
+            s.s,
+            scenario,
+            body.junction_id,
+            speed_limits,
+            matches,
+            use_memory=body.use_memory,
+            store_experience=body.store_experience,
+            stop_event=ctx.stop_event,
+            progress=lambda fraction, message: ctx.progress(fraction, message),
+        )
+
+    return _accepted(s.jobs.submit(
+        "bengaluru_sumo_scenario",
+        {**scenario.to_dict(), "junction_id": body.junction_id, "use_memory": body.use_memory},
+        job,
+    ))
 
 
 # ---- runs ----------------------------------------------------------------------------------

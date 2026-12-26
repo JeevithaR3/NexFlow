@@ -41,6 +41,7 @@ class AppState:
         self.bengaluru_net: NetworkModel | None = None
         self.bengaluru_net_error: NexFlowError | None = None
         self.bengaluru_twin: DigitalTwin | None = None
+        self.bengaluru_memory: ExperienceMemory | None = None
         self.bengaluru_runner: SumoRunner | None = None
         self.bengaluru_forecaster: ForecastService | None = None
         self.bengaluru_forecaster_error: NexFlowError | None = None
@@ -62,6 +63,10 @@ class AppState:
                     self.bengaluru_net, self.s.window, self.s.bengaluru_twin_state_file
                 )
                 self.bengaluru_twin.load()
+                self.bengaluru_memory = ExperienceMemory(
+                    self.db, self.s.bengaluru_memory_dir, self.bengaluru_net, self.limits,
+                    feature_schema="bengaluru-current-v1",
+                )
                 self.bengaluru_runner = SumoRunner(
                     self.bengaluru_net, self.s, self.limits, sumocfg_file=self.s.bengaluru_sumocfg_file
                 )

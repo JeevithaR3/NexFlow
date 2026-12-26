@@ -358,6 +358,12 @@ def test_bengaluru_sumo_api_explains_setup_requirements_when_network_is_missing(
         )
         assert run.status_code == 422
         assert "setup_bengaluru_sumo.py" in run.json()["error"]["hint"]
+        scenario = client.post(
+            "/api/v1/traffic/bengaluru/sumo/scenario",
+            json={"scenario": {"pattern": "balanced", "demand_scale": 1.0, "seed": 2}, "junction_id": "unknown"},
+        )
+        assert scenario.status_code == 422
+        assert "setup_bengaluru_sumo.py" in scenario.json()["error"]["hint"]
 
 
 def test_live_route_endpoint_accepts_completed_bengaluru_gnn_run_for_ranking(tmp_path, monkeypatch):
@@ -411,3 +417,13 @@ def test_live_route_endpoint_accepts_completed_bengaluru_gnn_run_for_ranking(tmp
         assert result["forecast_source"] == "bengaluru_sumo_gnn"
         assert result["routes"][0]["simulation_forecast_edge_ids"] == ["osm-road"]
         assert result["routes"][0]["predicted_travel_time_s"] > result["routes"][0]["travel_time_s"]
+
+        completed_run["kind"] = "bengaluru_sumo_scenario"
+        completed_run["result"]["horizon_s"] = None
+        completed_run["result"]["edges"][0]["pred_ci"] = None
+        response = client.get(
+            "/api/v1/traffic/bengaluru/routes",
+            params={"origin_id": "mg-road", "destination_id": "silk-board", "simulation_run_id": "run-12345678"},
+        )
+        assert response.status_code == 200
+        assert response.json()["forecast_source"] == "bengaluru_sumo_current"

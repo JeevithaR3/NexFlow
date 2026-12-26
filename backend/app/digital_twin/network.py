@@ -233,7 +233,7 @@ def load_network(path: Path | str) -> NetworkModel:
         for ph in phases:
             if not any(c in "Gg" for c in ph["state"]):
                 continue
-            if all(c in "Ggy" for c in ph["state"]):
+            if all(c in "Ggy" for c in ph["state"]) and "G" not in ph["state"]:
                 continue
             ins = sorted({link_edges[i] for i, c in enumerate(ph["state"]) if c in "Gg" and i in link_edges})
             axes = {_axis_of(edge_by_id[x]) for x in ins if x in edge_by_id}

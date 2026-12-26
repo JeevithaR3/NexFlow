@@ -150,6 +150,26 @@ export interface BengaluruTwinStatus {
   prediction: { horizon_s: number; model_version: string; source: string } | null;
 }
 
+export interface BengaluruScenarioResult {
+  source: "bengaluru_tomtom_sumo_scenario";
+  network_id: string;
+  run_id: string;
+  junction_id: string;
+  scenario: ScenarioIn;
+  tomtom_speed_constraints_applied: BengaluruSumoResult["tomtom_speed_constraints_applied"];
+  baseline: { metrics: Record<string, number>; runtime_s: number };
+  selected: { intervention: any; improvement: number; valid: boolean; violations: string[]; metrics: Record<string, number> } | null;
+  selected_origin: string;
+  candidates: any[];
+  memory: { enabled: boolean; outcome: string; matches: any[]; experience_id?: string; verification_failure?: string[] };
+  experience_id: string | null;
+  experience_stored: boolean;
+  cost: { sumo_runs: number; sumo_seconds: number };
+  digital_twin_updated: boolean;
+  edges: BengaluruSumoResult["edges"];
+  notice: string;
+}
+
 export interface LiveRouteOption {
   rank: number;
   label: string;
@@ -193,9 +213,14 @@ export const api = {
   trafficPredictions: () => get("/api/v1/traffic/predictions"),
   bengaluruTraffic: () => get<LiveTrafficStatus>("/api/v1/traffic/bengaluru"),
   bengaluruPredictions: () => get<LiveTrafficPredictions>("/api/v1/traffic/bengaluru/predictions"),
+  bengaluruSumoNetwork: () => get<NetworkData>("/api/v1/traffic/bengaluru/sumo/network"),
   bengaluruSumoTwin: () => get<BengaluruTwinStatus>("/api/v1/traffic/bengaluru/sumo/twin"),
   runBengaluruSumo: (scenario: ScenarioIn) =>
     post<{ run_id: string }>("/api/v1/traffic/bengaluru/sumo/run", { scenario }),
+  runBengaluruScenario: (scenario: ScenarioIn, junction_id: string, use_memory = true) =>
+    post<{ run_id: string }>("/api/v1/traffic/bengaluru/sumo/scenario", { scenario, junction_id, use_memory }),
+  bengaluruMemory: () => get("/api/v1/traffic/bengaluru/sumo/memory"),
+  searchBengaluruMemory: (params: object) => get("/api/v1/traffic/bengaluru/sumo/memory/search", params),
   bengaluruTrafficHistory: (limit = 1000) => get<{ readings: LiveTrafficReading[] }>("/api/v1/traffic/bengaluru/history", { limit }),
   pollBengaluruTraffic: () => post<{ status: string; observed_at: string; saved_readings: number; failures: { sensor_id: string; message: string }[] }>("/api/v1/traffic/bengaluru/poll"),
   bengaluruRoutes: (origin_id: string, destination_id: string, simulation_run_id?: string) =>

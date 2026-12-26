@@ -4,7 +4,10 @@ from pathlib import Path
 import pytest
 
 from app.core.errors import LiveTrafficUnavailableError
-from app.digital_twin.network import EdgeInfo, NetworkModel
+from app.core.config import get_settings
+from app.digital_twin.network import EdgeInfo, GreenPhase, JunctionInfo, NetworkModel, load_network
+from app.interventions.candidates import signal_candidates
+from app.interventions.models import SignalLimits
 from app.services.bengaluru_sumo import match_live_speeds, rank_routes_with_sumo_forecast
 
 
@@ -164,3 +167,38 @@ def test_route_without_osm_match_keeps_tomtom_eta():
     assert route["predicted_travel_time_s"] == 600
     assert route["recommended"] is True
     assert "fall back to TomTom current ETA" in result["notice"]
+
+
+def test_single_group_green_phase_produces_safe_timing_candidates():
+    edge = EdgeInfo("road", "from", "junction", 100, 13.89, 1, ((0, 0), (1, 0)))
+    junction = JunctionInfo("junction", 0, 0, "traffic_light", True, ("road",), ())
+    network = NetworkModel(
+        Path("single-phase.net.xml"),
+        [edge],
+        [junction],
+        {"junction": [
+            {"index": 0, "duration": 81.0, "state": "GGG"},
+            {"index": 1, "duration": 4.0, "state": "yyy"},
+            {"index": 2, "duration": 5.0, "state": "rrr"},
+        ]},
+        {"junction": [GreenPhase(0, 81.0, "MIXED", ("road",))]},
+        [],
+        "network",
+        "tls",
+    )
+
+    candidates = signal_candidates(network, "junction", SignalLimits())
+
+    assert len(candidates) >= 2
+    assert all(list(candidate.params) == [0] for candidate in candidates)
+
+
+def test_bengaluru_osm_signalized_junctions_have_adjustable_candidates():
+    network_file = get_settings().bengaluru_network_file
+    if not network_file.exists():
+        pytest.skip("Bengaluru OSM SUMO network has not been generated")
+    network = load_network(network_file)
+    eligible = [junction for junction in network.tls_ids if network.green_phases(junction)]
+
+    assert eligible
+    assert all(signal_candidates(network, junction, SignalLimits()) for junction in eligible)

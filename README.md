@@ -15,8 +15,9 @@ The Experience-Memory idea is our *proposed efficiency improvement*; it is not c
 | FastAPI (`/api/v1`) | implemented, tested over HTTP with real SUMO |
 | TomTom Bengaluru corridor collector | optional; polls five road points and retains 30 days locally when an API key is configured |
 | Bengaluru TomTom + SUMO + Digital Twin | implemented; matched live speeds constrain SUMO and its observations update a separate persistent Bengaluru Twin. The optional Bengaluru GNN checkpoint is not bundled |
-| React frontend (6 pages) | shared Bengaluru status appears on every page; Traffic map switches between live TomTom points and the clearly-labelled SUMO simulation |
-| Tests | Full backend suite: 59 pass; frontend: 7 pass; type-check/build pass. Tests cover both synthetic and TomTom-conditioned SUMO-to-Twin API flows |
+| Bengaluru Scenario + Experience Memory | integrated with OSM junctions; stored Bengaluru-only signal plans are SUMO-verified, the selected simulated state updates the Bengaluru Twin, and its run can feed route ranking |
+| React frontend (6 pages) | Scenario and Memory pages use Bengaluru OSM/SUMO data; model evaluation and its benchmark remain clearly synthetic-grid-only |
+| Tests | Backend and frontend tests plus TypeScript build cover memory network isolation, Bengaluru scenario/memory reuse, and route ranking from its selected SUMO state |
 | Limits | one benchmark run on one machine; no CI; no browser-compat testing beyond headless Chromium; OSM tiles need internet |
 
 ### Measured results (synthetic data, one machine; indicative only)
@@ -51,10 +52,16 @@ The shared traffic context is visible throughout the dashboard. **Traffic map** 
 
 On the Bengaluru map, **NexFlow forecast** plots a 15-minute speed estimate on each monitored road segment with sufficient readings. This MVP fits a bounded linear trend to up to six recent TomTom speed/free-flow ratios; it requires at least three readings spanning two poll intervals, with the newest no older than two poll intervals. Route alternatives are ranked by TomTom's current ETA adjusted for the forecasted travel-time change on monitored segment geometries that overlap each route. Parts of the route without a monitored match retain TomTom's current ETA. The UI reports the matching segment coverage.
 
-This is a small real-road forecasting baseline, not the GNN/SUMO simulation or a signal-control action. The original GNN, SUMO scenarios, intervention memory and benchmarks still use the synthetic grid. Five fixed TomTom sample points do not provide citywide coverage or establish model accuracy; the UI labels both sources explicitly.
+This is a small real-road forecasting baseline, not the GNN/SUMO simulation or a signal-control action. The original GNN training/evaluation and A-vs-B benchmark still use the synthetic grid. Bengaluru Scenario Simulation uses the separate OSM network and its network-scoped Experience Memory; neither the synthetic GNN nor its memories can enter that flow. Five fixed TomTom sample points do not provide citywide coverage or establish model accuracy.
 
-### TomTom-conditioned Bengaluru SUMO + GNN
-This optional path uses real OSM geometry around each of the five TomTom sensor coordinates (road data © OpenStreetMap contributors, ODbL). It does **not** connect the five areas to one another: they are separate local road networks. TomTom provides current speeds only; each fresh observation is matched to its nearest OSM road (within 150 m) and applied to that SUMO edge as a speed cap. SUMO still generates the vehicles and traffic; it does not receive TomTom vehicle counts, queues, or signal phases. Its observations update a separate, persistent Bengaluru Digital Twin and appear as the Twin's current state on the map. After simulation, TomTom provides route alternatives and NexFlow re-ranks them using current SUMO congestion on matched OSM road segments. The optional GNN uses the same GCN-GRU architecture as the synthetic demo, but must be trained specifically on SUMO-generated observations for this OSM graph. When available, it forecasts the simulated state (270 seconds ahead with the default settings) and replaces current-state scoring with forecast-based route ranking. Neither mode simulates the full end-to-end trip: unmatched route sections keep TomTom's ETA and the five OSM areas are disconnected.
+### Integrated Bengaluru TomTom + SUMO + Twin + Memory
+This workflow uses real OSM geometry around each of the five TomTom sensor coordinates (road data © OpenStreetMap contributors, ODbL). The five areas are separate and do not connect. TomTom provides fresh speeds only; each is matched to its nearest OSM road (within 150 m) and applied to that SUMO edge as a speed cap. SUMO generates simulated vehicles and traffic; it does not receive TomTom vehicle counts, queues, or signal phases.
+
+On **Scenario simulation**, choose a Bengaluru OSM signalized junction and demand scenario. NexFlow runs the same deterministic traffic demand for the baseline and signal-plan tests. If an accepted Bengaluru Experience Memory entry matches the current-state vector, network, signal setup, objective, demand pattern/scale, scenario duration, and junction, its plan is re-run in SUMO before reuse. Otherwise candidate signal plans are evaluated against the baseline. A selected plan is simulation-only; that run's observations synchronize to the Bengaluru Digital Twin. **Experience memory** lists and searches only the separate Bengaluru OSM memory. The scenario result links to the map, where TomTom supplies route options and NexFlow ranks them using the selected Twin state's SUMO congestion on matched OSM roads. Unmatched route sections retain TomTom's ETA; this is not a full-trip simulation or live control.
+
+The current OSM SUMO programs expose one combined green group per included signal; the scenario search compares duration variants for that group while keeping the program's yellow/red clearance phases fixed. This is not a multi-axis signal optimization.
+
+The optional Bengaluru GNN checkpoint must still be trained on SUMO-generated observations for this OSM graph; when available, it forecasts the simulated state (270 seconds ahead by default) in the separate TomTom-calibrated simulation flow. It does not learn from TomTom, and Bengaluru Scenario's current-state memory does not claim a GNN forecast.
 
 Generate and train the separate network-specific model (requires internet access for OSM downloads and a working SUMO installation):
 ```
@@ -72,7 +79,7 @@ python scripts/train_gnn.py                     # trains and prints MAE/RMSE vs 
 cd backend ; uvicorn app.main:app --port 8000   # API docs at http://localhost:8000/docs
 cd frontend ; npm run dev                       # dashboard at http://localhost:5173
 ```
-Demo flow: open **Traffic map → Bengaluru live** and explain that the dashed sensor segments show a 15-minute trend from TomTom history (allow at least three samples over two poll intervals). Click **Run TomTom-calibrated simulation** to apply fresh TomTom speeds as SUMO edge caps and show the updated Bengaluru Digital Twin. Then request MG Road → Silk Board alternatives and click **Show best route from SUMO**; the TomTom route options are re-ranked using current simulated congestion on matched OSM segments and the recommended path is highlighted. If the separate OSM-trained GNN checkpoint is available, switch to its forecast and use **Show best route from GNN forecast** instead. Explain that SUMO vehicles remain simulated, unmatched trip sections keep TomTom's ETA, and the five areas do not connect. Switch to **SUMO simulation** for the original synthetic-grid model. Finally run **Scenario simulation → Find best intervention** (a SUMO-only simulation that creates the first stored experience).
+Demo flow: open **Traffic map → Bengaluru live** and explain that the monitored road trend is a separate TomTom-history estimate. Then open **Scenario simulation**, choose a real OSM SUMO junction, and click **Run TomTom-calibrated scenario**. Explain the baseline/candidate comparison, show whether Experience Memory missed or found a compatible plan, and emphasize that any remembered plan is re-verified in SUMO. Click the result link to open the map with this exact scenario run; request MG Road → Silk Board and show TomTom alternatives ranked using the selected Twin state on matched OSM roads. Open **Experience memory** to show Bengaluru-scoped stored plans and verification counters. The five areas are disconnected, unmatched route sections keep TomTom's ETA, and no real signal is controlled. **Model evaluation** remains the separate synthetic-grid experiment.
 Populate/measure memory: `python scripts/run_benchmark.py --warmup 8 --eval 12` (≈15–20 min), or use the Benchmark panel.
 
 ## Tests
@@ -87,7 +94,7 @@ GNN/SUMO prediction, scenario simulation, decisions, benchmark, dataset generati
 ## Key definitions
 * Congestion index CI = clip(1 − v/v_free, 0, 1) per road segment per 90 s interval; low < 0.30, moderate < 0.60, high ≥ 0.60 (`app/digital_twin/congestion.py`).
 * Objective: weighted ratio of wait, travel time, queues and throughput vs baseline, plus guard-rails on neighbouring junction queues (`app/interventions/objective.py`).
-* Memory retrieval: FAISS L2 on a fixed-scale 33-D vector → similarity = 1 − RMS distance; then threshold + compatibility checks; a retrieved plan is always verified in SUMO (`app/experience_memory/`).
+* Memory retrieval: synthetic-grid memory uses its 33-D `fv1` vector; Bengaluru current-only memory uses a separately indexed `bengaluru-current-v1` vector (6 + 3 values per signalized junction). Both use FAISS similarity plus compatibility checks, and any retrieved plan is verified in SUMO (`app/experience_memory/`).
 
 ## Troubleshooting
 * `sumo_unavailable`: `pip install eclipse-sumo traci sumolib` or set `NEXFLOW_SUMO_BINARY`.
@@ -97,7 +104,7 @@ GNN/SUMO prediction, scenario simulation, decisions, benchmark, dataset generati
 
 Before the demo (10 minutes)
 Start the backend and the frontend, and open http://localhost:5173. The backend takes about 30 s the first time because PyTorch loads slowly. The shared header shows whether TomTom is configured and how many corridor readings are available.
-Do a trial run of the full flow so nothing is cold. Run a prediction on Overview, then “Find best intervention” on the Scenario page once. That also puts one entry in the Experience Memory.
+Do a trial run of the full flow so nothing is cold. Check that the TomTom feed has a fresh matched reading, then run one TomTom-calibrated scenario from the Scenario page to warm SUMO and optionally store a Bengaluru experience.
 The OSM basemap requires internet. If it is unavailable, the SUMO simulation grid still renders; live TomTom road lines appear only where the provider returned road geometry.
 Keep the benchmark result visible on the Memory page. It is already loaded.
 Fallback if SUMO misbehaves live: use “Use demo replay”, which is labelled as recorded synthetic data. Say openly that it is a replay.
@@ -116,26 +123,19 @@ Say: “SUMO simulates 9 minutes of traffic, the GNN predicts every road’s con
 Choose “Bengaluru live,” request the MG Road → Silk Board trip and show the actual route geometry and TomTom's traffic-aware ETA/alternatives. Explain this is a five-location sample. Run the TomTom-calibrated simulation and show that SUMO's simulated observations update the separate Bengaluru Digital Twin. Switch to “SUMO simulation” to show the original generated grid and its current/predicted congestion.
 Say explicitly: “TomTom supplies current speeds which constrain SUMO on five separate real OSM areas. SUMO generates vehicles and updates the Bengaluru Digital Twin; it does not replay TomTom vehicle counts. The optional Bengaluru GNN predicts that simulated state only when its network-specific checkpoint is trained.”
 
-4. Intervention test (2 min, Scenario simulation).
+4. Scenario and memory (2–4 min). Choose a Bengaluru OSM junction and scenario, then run the TomTom-calibrated scenario. Show baseline vs selected metrics, SUMO runs, and the memory outcome. For a first run, candidate plans are simulated and a result may be stored; repeat the same compatible scenario to demonstrate a memory hit and its SUMO re-verification. Open **Experience memory** to show network-specific entries and search reasons.
 
-Pick junction B1 and set one green phase to 25 s and the other to 55 s. Click “Run baseline vs intervention” (about 8 s).
-Show the metrics table, then the neighbour-junction table. If a neighbouring queue grows, the plan is rejected by the guard-rails. Earlier, my test run of this same setting was rejected because the queue at junction C1 grew.
+5. Route ranking (2 min). Follow the result link to the map; request MG Road → Silk Board. Show that TomTom supplies candidates and NexFlow adjusts estimates from the selected Twin state only on matching OSM roads. Note the coverage and that unmatched sections keep TomTom's ETA.
 
-5. Best plan (2 min, same page).
-
-Click “Find best intervention”. It takes about 35 s, so talk while it runs.
-Explain the candidate table: 8 plans tested and the best valid one picked.
-The second time you click it, the memory may be consulted. Open the Experience memory page and click Search to show accepted and rejected matches with reasons.
-
-6. Results honesty slide (1 min, Memory page benchmark panel). Say: “We measured it. Memory saved 6.5% of runs. It was reused in 1 of 12 cases, and two retrieved plans failed verification. The benefit is real but small here.”
+6. Results honesty (1 min). Open **Model evaluation** and state that GNN scores are synthetic-grid-only. The Bengaluru current-state experience search is a prototype workflow, not evidence of citywide traffic accuracy or an efficiency win.
 
 What to say about the results
 Original synthetic-grid GNN: it beats persistence (MAE 0.144 vs 0.206) but is level with a simple per-road median baseline. That result does not establish accuracy on real Bengaluru traffic or the separate OSM model.
-Memory: memory is our proposed efficiency idea, not a novel invention. The benchmark gives a modest benefit, and filling the memory costs about 72 runs, which would take about 123 decisions to recover.
+Synthetic-grid memory benchmark: memory is our proposed efficiency idea, not a novel invention. The existing synthetic benchmark gives a modest benefit, and its initial fill cost was about 72 runs; do not present those figures as Bengaluru results.
 Safety: all recommendations are simulated. Nothing controls a real signal.
 Likely questions
 “Why not just trust the retrieved plan?” Similarity doesn’t prove a plan works. Every retrieved plan passes compatibility checks and is then verified in SUMO.
-“Is this a digital twin?” Yes. The synthetic demo and the TomTom-conditioned Bengaluru SUMO workflow each synchronize state into a Twin for their own separate networks.
+“Is this a digital twin?” The synthetic demo and TomTom-conditioned Bengaluru workflow synchronize simulated state into separate Twins. The Bengaluru Twin is for its five disconnected OSM areas, not a citywide live replica.
 “Does the Bengaluru GNN learn from TomTom?” No. Fresh TomTom speeds constrain matching OSM SUMO edges at run time, but the optional network-specific GNN is trained on simulated SUMO observations. It predicts simulated traffic, not measured traffic.
 “Why is the GNN no better than the median?” The per-interval congestion target is noisy. Name this as the main limitation.
 ## Responsible Use
