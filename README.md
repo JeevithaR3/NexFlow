@@ -138,3 +138,8 @@ Likely questions
 “Is this a digital twin?” Yes. The synthetic demo and the TomTom-conditioned Bengaluru SUMO workflow each synchronize state into a Twin for their own separate networks.
 “Does the Bengaluru GNN learn from TomTom?” No. Fresh TomTom speeds constrain matching OSM SUMO edges at run time, but the optional network-specific GNN is trained on simulated SUMO observations. It predicts simulated traffic, not measured traffic.
 “Why is the GNN no better than the median?” The per-interval congestion target is noisy. Name this as the main limitation.
+## Responsible Use
+
+NexFlow is intended for academic research and traffic simulation.
+Its recommendations are for decision support and do not directly
+control real-world traffic signals.
