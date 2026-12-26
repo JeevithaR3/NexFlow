@@ -93,6 +93,7 @@ class DigitalTwin:
         with self._lock:
             self._buffer.clear()
             self._buffer_times.clear()
+            # Retain only the latest observation intervals within the configured history window.
             for k in range(max(0, end - self.window + 1), end + 1):
                 self._buffer.append(obs[k].astype(np.float32))
                 self._buffer_times.append(float(times[k]))
